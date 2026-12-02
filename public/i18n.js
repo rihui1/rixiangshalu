@@ -603,13 +603,24 @@
         'AI 助手': { en: 'AI Assistant', ja: 'AI アシスタント' },
         '本地模型': { en: 'Local Model', ja: 'ローカルモデル' },
         '本地 Qwen2-7B · 运行在站长电脑上 · 无需登录': { en: 'Local Qwen2-7B · runs on the admin\'s PC · no login needed', ja: 'ローカル Qwen2-7B · 管理者の PC で動作 · ログイン不要' },
+        '本地 Qwen2-7B · 登录后使用 · 记录会保存': { en: 'Local Qwen2-7B · login required · chats are saved', ja: 'ローカル Qwen2-7B · ログイン後に利用 · 会話は保存されます' },
+        '本地模型需要登录后才能使用，登录后聊天记录会自动保存。': {
+            en: 'Please log in to use the local model. Your chat history will be saved automatically.',
+            ja: 'ローカルモデルを使うにはログインしてください。会話履歴は自動的に保存されます。'
+        },
+        '去登录': { en: 'Log in', ja: 'ログイン' },
+        '你好，我是运行在站长电脑上的本地模型心爱。想聊什么都可以～': {
+            en: 'Hi, I am Kokoa, the local model running on the admin\'s PC. Ask me anything~',
+            ja: 'こんにちは、管理者の PC で動くローカルモデル、ココアです。何でも話しかけてね～'
+        },
+        '正在思考...': { en: 'Thinking...', ja: '考え中...' },
+        '本地模型暂时不可用': { en: 'Local model is temporarily unavailable', ja: 'ローカルモデルは一時的に利用できません' },
         '清空对话': { en: 'Clear chat', ja: '会話をクリア' },
         '你好，我是运行在站长电脑上的本地模型。回答可能慢一点，但不需要登录，也不会存到服务器。': {
             en: 'Hi, I am the local model running on the admin\'s PC. I may answer slowly, but no login is needed and nothing is saved to the server.',
             ja: 'こんにちは、管理者の PC で動くローカルモデルです。返答は遅いかもしれませんが、ログイン不要でサーバーにも保存されません。'
         },
         '本地模型正在思考（约 10–40 秒）...': { en: 'The local model is thinking (about 10–40s)...', ja: 'ローカルモデルが考えています（約 10〜40 秒）...' },
-        '本地模型暂时不可用': { en: 'Local model is temporarily unavailable', ja: 'ローカルモデルは一時的に利用できません' },
         '对话已清空，重新开始吧。': { en: 'Chat cleared. Let\'s start over.', ja: '会話をクリアしました。もう一度始めましょう。' },
         '格式转换': { en: 'Convert', ja: 'フォーマット変換' },
         '文档转换': { en: 'Documents', ja: 'ドキュメント変換' },

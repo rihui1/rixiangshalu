@@ -145,6 +145,14 @@ db.exec(`
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_chat_user ON chat_messages (user_id, id);
+    CREATE TABLE IF NOT EXISTS local_chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_local_chat_user ON local_chat_messages (user_id, id);
     CREATE TABLE IF NOT EXISTS admin_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         admin TEXT,
@@ -575,21 +583,51 @@ app.post('/api/chat', async (req, res) => {
     }
 });
 
-// ================= 本地模型（llama-server，独立于云端 AI 助手） =================
+// ================= 本地模型（llama-server + 字幕知识库网关） =================
 const LOCAL_AI_URL = process.env.LOCAL_AI_URL || 'http://127.0.0.1:8099/v1';
 const LOCAL_AI_MODEL = process.env.LOCAL_AI_MODEL || 'qwen2-local';
+const LOCAL_AI_KEY = process.env.LOCAL_AI_KEY || '';
 const LOCAL_AI_MAX_CHARS = 500;
 const LOCAL_AI_LIMIT = 8;
-const localAI = new OpenAI({
-    apiKey: process.env.LOCAL_AI_KEY || 'local',
-    baseURL: LOCAL_AI_URL,
-    timeout: 240000,
-    maxRetries: 0
-});
+const LOCAL_AI_HISTORY = 6;
+const LOCAL_AI_MAX_TOKENS = 200;
+const LOCAL_AI_TIMEOUT = 240000;
 const localAIHits = new Map();
 let localAIBusy = false;
 
+function localAIRequestAllowed(ip) {
+    const now = Date.now();
+    let rec = localAIHits.get(ip);
+    if (!rec || now - rec.start >= 60000) rec = { start: now, count: 0 };
+    rec.count += 1;
+    localAIHits.set(ip, rec);
+    if (localAIHits.size > 5000) {
+        localAIHits.forEach((value, key) => { if (now - value.start >= 60000) localAIHits.delete(key); });
+    }
+    return rec.count <= LOCAL_AI_LIMIT;
+}
+
+app.get('/api/local-ai/history', (req, res) => {
+    const auth = readUser(req);
+    if (auth.error) return res.status(auth.status).json({ error: auth.error });
+    const messages = db.prepare(
+        'SELECT role, content, created_at FROM local_chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT 60'
+    ).all(auth.user.id).reverse();
+    res.json({ messages });
+});
+
+app.delete('/api/local-ai/history', (req, res) => {
+    const auth = readUser(req);
+    if (auth.error) return res.status(auth.status).json({ error: auth.error });
+    db.prepare('DELETE FROM local_chat_messages WHERE user_id = ?').run(auth.user.id);
+    res.json({ message: '已清空' });
+});
+
 app.post('/api/local-ai', async (req, res) => {
+    // 与云端 AI 助手一致：必须登录后才能使用。
+    const auth = readUser(req);
+    if (auth.error) return res.status(auth.status).json({ error: auth.error, needLogin: true });
+
     const message = String((req.body && req.body.message) || '').trim();
     if (!message) return res.status(400).json({ error: '消息不能为空' });
     if (message.length > LOCAL_AI_MAX_CHARS) {
@@ -598,40 +636,86 @@ app.post('/api/local-ai', async (req, res) => {
 
     // 单 IP 每分钟 8 次；CPU 推理一次只处理一条
     const ip = req.headers['cf-connecting-ip'] || req.ip || 'unknown';
-    const now = Date.now();
-    let rec = localAIHits.get(ip);
-    if (!rec || now - rec.start >= 60000) rec = { start: now, count: 0 };
-    rec.count += 1;
-    localAIHits.set(ip, rec);
-    if (rec.count > LOCAL_AI_LIMIT) return res.status(429).json({ error: '本地模型负载有限，请一分钟后再试' });
+    if (!localAIRequestAllowed(ip)) return res.status(429).json({ error: '本地模型负载有限，请一分钟后再试' });
     if (localAIBusy) return res.status(429).json({ error: '本地模型正在回复上一条，请稍后再试' });
 
-    const history = Array.isArray(req.body.history) ? req.body.history.slice(-6) : [];
-    const messages = [{
-        role: 'system',
-        content: '你是日向论坛上的本地小模型「小日向」，运行在站长家里的电脑上。用简洁、友好的中文回答，尽量控制在 120 字以内。'
-    }];
-    for (const item of history) {
-        const role = item && item.role === 'assistant' ? 'assistant' : 'user';
-        const content = String((item && item.content) || '').slice(0, 1000);
-        if (content) messages.push({ role, content });
-    }
+    // 历史记录保存在服务器，换设备登录也能接着聊。
+    const history = db.prepare(
+        'SELECT role, content FROM local_chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT ?'
+    ).all(auth.user.id, LOCAL_AI_HISTORY).reverse();
+    const messages = history.map(item => ({ role: item.role, content: item.content }));
     messages.push({ role: 'user', content: message });
 
+    const insert = db.prepare('INSERT INTO local_chat_messages (user_id, role, content) VALUES (?, ?, ?)');
+    insert.run(auth.user.id, 'user', message);
+
     localAIBusy = true;
+    let reply = '';
+    let headersSent = false;
     try {
-        const response = await localAI.chat.completions.create({
-            model: LOCAL_AI_MODEL,
-            messages,
-            max_tokens: 220,
-            temperature: 0.7,
-            top_p: 0.8
+        const upstream = await fetch(`${LOCAL_AI_URL}/chat/completions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(LOCAL_AI_KEY ? { 'Authorization': `Bearer ${LOCAL_AI_KEY}` } : {})
+            },
+            body: JSON.stringify({
+                model: LOCAL_AI_MODEL,
+                messages,
+                stream: true,
+                max_tokens: LOCAL_AI_MAX_TOKENS,
+                temperature: 0.8,
+                top_p: 0.7
+            }),
+            signal: AbortSignal.timeout(LOCAL_AI_TIMEOUT)
         });
-        const reply = (response.choices && response.choices[0] && response.choices[0].message && response.choices[0].message.content) || '';
-        res.json({ reply: reply.trim() || '……' });
+        if (!upstream.ok || !upstream.body) throw new Error(`上游返回 ${upstream.status}`);
+
+        // 直接把模型输出流给浏览器，边生成边显示。
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no'
+        });
+        headersSent = true;
+
+        const reader = upstream.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop();
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith('data:')) continue;
+                const payload = trimmed.slice(5).trim();
+                if (!payload || payload === '[DONE]') continue;
+                let chunk;
+                try { chunk = JSON.parse(payload); } catch (e) { continue; }
+                const delta = (chunk.choices && chunk.choices[0] && chunk.choices[0].delta && chunk.choices[0].delta.content) || '';
+                if (!delta) continue;
+                reply += delta;
+                res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+            }
+        }
+
+        const finalReply = reply.trim() || '……';
+        insert.run(auth.user.id, 'assistant', finalReply);
+        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+        res.end();
     } catch (error) {
         console.error('本地模型调用失败：', error.message);
-        res.status(502).json({ error: '本地模型暂时不可用，请稍后再试' });
+        if (reply.trim()) insert.run(auth.user.id, 'assistant', reply.trim());
+        if (headersSent) {
+            res.write(`data: ${JSON.stringify({ error: '本地模型暂时不可用，请稍后再试' })}\n\n`);
+            res.end();
+        } else {
+            res.status(502).json({ error: '本地模型暂时不可用，请稍后再试' });
+        }
     } finally {
         localAIBusy = false;
     }

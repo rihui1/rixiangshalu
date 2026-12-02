@@ -116,6 +116,8 @@ function logout() {
     localStorage.removeItem('token');
     localStorage.removeItem('username');
     localStorage.removeItem('user_avatar');
+    localChatReady = false;
+    localChatBusy = false;
     initUserState();
     syncProfileVisibility();
     openView('view-home');
@@ -558,10 +560,13 @@ function handleKeyPress(event) {
     if (event.key === 'Enter') sendToAI();
 }
 
-/* ---------- 本地模型（局域网 / 本机 llama-server，独立于云端 AI 助手） ---------- */
+/* ---------- 本地模型（登录后使用，对话记录保存在服务器） ---------- */
 let localChatReady = false;
 let localChatBusy = false;
-const localChatContext = [];
+
+function localAuthHeaders() {
+    return token ? { 'Authorization': 'Bearer ' + token } : {};
+}
 
 function appendLocalBubble(role, text) {
     const history = document.getElementById('local-chat-history');
@@ -573,18 +578,70 @@ function appendLocalBubble(role, text) {
     return node;
 }
 
-function initLocalAI() {
-    if (localChatReady) return;
-    localChatReady = true;
-    const status = document.getElementById('local-ai-status');
-    if (status) status.textContent = tr('本地 Qwen2-7B · 运行在站长电脑上 · 无需登录');
-    appendLocalBubble('ai', tr('你好，我是运行在站长电脑上的本地模型。回答可能慢一点，但不需要登录，也不会存到服务器。'));
+function showLocalLoginTip() {
+    const history = document.getElementById('local-chat-history');
+    if (!history) return;
+    history.innerHTML = '';
+    const node = document.createElement('div');
+    node.className = 'bubble ai';
+    node.appendChild(document.createTextNode(tr('本地模型需要登录后才能使用，登录后聊天记录会自动保存。') + ' '));
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'primary small';
+    btn.textContent = tr('去登录');
+    btn.onclick = () => openView('view-profile');
+    node.appendChild(btn);
+    history.appendChild(node);
 }
 
-function clearLocalChat() {
+async function initLocalAI() {
+    const status = document.getElementById('local-ai-status');
+    if (status) status.textContent = tr('本地 Qwen2-7B · 登录后使用 · 记录会保存');
+    if (!token) {
+        localChatReady = false;
+        showLocalLoginTip();
+        return;
+    }
+    if (localChatReady) return;
+    localChatReady = true;
+
+    const history = document.getElementById('local-chat-history');
+    try {
+        const res = await fetch('/api/local-ai/history', { headers: localAuthHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (history) history.innerHTML = '';
+        if (!res.ok) {
+            if (res.status === 401) {
+                localChatReady = false;
+                showLocalLoginTip();
+                return;
+            }
+            appendLocalBubble('ai', data.error || tr('本地模型暂时不可用'));
+            return;
+        }
+        const messages = Array.isArray(data.messages) ? data.messages : [];
+        if (!messages.length) {
+            appendLocalBubble('ai', tr('你好，我是运行在站长电脑上的本地模型心爱。想聊什么都可以～'));
+        } else {
+            messages.forEach(item => appendLocalBubble(item.role === 'assistant' ? 'assistant' : 'user', item.content));
+        }
+    } catch (err) {
+        appendLocalBubble('ai', tr('网络请求失败，请稍后再试'));
+    }
+}
+
+async function clearLocalChat() {
+    if (!token) {
+        showLocalLoginTip();
+        return;
+    }
+    try {
+        await fetch('/api/local-ai/history', { method: 'DELETE', headers: localAuthHeaders() });
+    } catch (err) {
+        /* 清空失败时保留当前界面 */
+    }
     const history = document.getElementById('local-chat-history');
     if (history) history.innerHTML = '';
-    localChatContext.length = 0;
     localChatReady = true;
     appendLocalBubble('ai', tr('对话已清空，重新开始吧。'));
 }
@@ -594,35 +651,79 @@ async function sendToLocalAI() {
     const sendBtn = document.getElementById('local-send-btn');
     const message = input.value.trim();
     if (!message || localChatBusy) return;
-    initLocalAI();
+    if (!token) {
+        showLocalLoginTip();
+        return;
+    }
 
     appendLocalBubble('user', message);
     input.value = '';
     localChatBusy = true;
     sendBtn.disabled = true;
-    const loading = appendLocalBubble('ai', tr('本地模型正在思考（约 10–40 秒）...'));
-    loading.classList.add('loading');
+    const bubble = appendLocalBubble('ai', tr('正在思考...'));
+    bubble.classList.add('loading');
 
     try {
         const res = await fetch('/api/local-ai', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message, history: localChatContext.slice(-6) })
+            headers: { 'Content-Type': 'application/json', ...localAuthHeaders() },
+            body: JSON.stringify({ message })
         });
-        const data = await res.json().catch(() => ({}));
-        loading.remove();
-        if (!res.ok) {
-            const errNode = appendLocalBubble('ai', data.error || tr('本地模型暂时不可用'));
-            errNode.classList.add('error');
+
+        if (!res.ok || !res.body) {
+            const data = await res.json().catch(() => ({}));
+            bubble.classList.remove('loading');
+            if (res.status === 401) {
+                localChatReady = false;
+                showLocalLoginTip();
+                return;
+            }
+            bubble.textContent = data.error || tr('本地模型暂时不可用');
+            bubble.classList.add('error');
             return;
         }
-        appendLocalBubble('assistant', data.reply);
-        localChatContext.push({ role: 'user', content: message });
-        localChatContext.push({ role: 'assistant', content: data.reply });
-        if (localChatContext.length > 6) localChatContext.splice(0, localChatContext.length - 6);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let text = '';
+        let firstChunk = true;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const parts = buffer.split('\n\n');
+            buffer = parts.pop();
+            for (const part of parts) {
+                const line = part.split('\n').find(item => item.startsWith('data:'));
+                if (!line) continue;
+                const payload = line.slice(5).trim();
+                if (!payload) continue;
+                let chunk;
+                try { chunk = JSON.parse(payload); } catch (e) { continue; }
+                if (chunk.delta) {
+                    if (firstChunk) {
+                        bubble.classList.remove('loading');
+                        bubble.textContent = '';
+                        firstChunk = false;
+                    }
+                    text += chunk.delta;
+                    bubble.textContent = text;
+                    const history = document.getElementById('local-chat-history');
+                    if (history) history.scrollTop = history.scrollHeight;
+                } else if (chunk.error) {
+                    bubble.classList.remove('loading');
+                    bubble.textContent = chunk.error;
+                    bubble.classList.add('error');
+                }
+            }
+        }
+        bubble.classList.remove('loading');
+        if (!text) bubble.textContent = '……';
     } catch (err) {
-        loading.textContent = tr('网络请求失败，请稍后再试');
-        loading.classList.add('error');
+        bubble.classList.remove('loading');
+        bubble.textContent = tr('网络请求失败，请稍后再试');
+        bubble.classList.add('error');
     } finally {
         localChatBusy = false;
         sendBtn.disabled = false;
