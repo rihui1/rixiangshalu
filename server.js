@@ -575,6 +575,68 @@ app.post('/api/chat', async (req, res) => {
     }
 });
 
+// ================= 本地模型（llama-server，独立于云端 AI 助手） =================
+const LOCAL_AI_URL = process.env.LOCAL_AI_URL || 'http://127.0.0.1:8099/v1';
+const LOCAL_AI_MODEL = process.env.LOCAL_AI_MODEL || 'qwen2-local';
+const LOCAL_AI_MAX_CHARS = 500;
+const LOCAL_AI_LIMIT = 8;
+const localAI = new OpenAI({
+    apiKey: process.env.LOCAL_AI_KEY || 'local',
+    baseURL: LOCAL_AI_URL,
+    timeout: 240000,
+    maxRetries: 0
+});
+const localAIHits = new Map();
+let localAIBusy = false;
+
+app.post('/api/local-ai', async (req, res) => {
+    const message = String((req.body && req.body.message) || '').trim();
+    if (!message) return res.status(400).json({ error: '消息不能为空' });
+    if (message.length > LOCAL_AI_MAX_CHARS) {
+        return res.status(400).json({ error: `消息请控制在 ${LOCAL_AI_MAX_CHARS} 字以内` });
+    }
+
+    // 单 IP 每分钟 8 次；CPU 推理一次只处理一条
+    const ip = req.headers['cf-connecting-ip'] || req.ip || 'unknown';
+    const now = Date.now();
+    let rec = localAIHits.get(ip);
+    if (!rec || now - rec.start >= 60000) rec = { start: now, count: 0 };
+    rec.count += 1;
+    localAIHits.set(ip, rec);
+    if (rec.count > LOCAL_AI_LIMIT) return res.status(429).json({ error: '本地模型负载有限，请一分钟后再试' });
+    if (localAIBusy) return res.status(429).json({ error: '本地模型正在回复上一条，请稍后再试' });
+
+    const history = Array.isArray(req.body.history) ? req.body.history.slice(-6) : [];
+    const messages = [{
+        role: 'system',
+        content: '你是日向论坛上的本地小模型「小日向」，运行在站长家里的电脑上。用简洁、友好的中文回答，尽量控制在 120 字以内。'
+    }];
+    for (const item of history) {
+        const role = item && item.role === 'assistant' ? 'assistant' : 'user';
+        const content = String((item && item.content) || '').slice(0, 1000);
+        if (content) messages.push({ role, content });
+    }
+    messages.push({ role: 'user', content: message });
+
+    localAIBusy = true;
+    try {
+        const response = await localAI.chat.completions.create({
+            model: LOCAL_AI_MODEL,
+            messages,
+            max_tokens: 220,
+            temperature: 0.7,
+            top_p: 0.8
+        });
+        const reply = (response.choices && response.choices[0] && response.choices[0].message && response.choices[0].message.content) || '';
+        res.json({ reply: reply.trim() || '……' });
+    } catch (error) {
+        console.error('本地模型调用失败：', error.message);
+        res.status(502).json({ error: '本地模型暂时不可用，请稍后再试' });
+    } finally {
+        localAIBusy = false;
+    }
+});
+
 // ================= 翻译 =================
 const LANG_NAMES = {
     zh: '简体中文',

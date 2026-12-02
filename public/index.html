@@ -44,6 +44,10 @@
                     <svg viewBox="0 0 24 24"><path d="m12 2 1.6 6.2L20 10l-6.4 1.8L12 18l-1.6-6.2L4 10l6.4-1.8z"/></svg>
                     <span class="nav-text">AI 助手</span>
                 </button>
+                <button type="button" class="nav-item" data-target="view-local-ai" onclick="switchView(this)">
+                    <svg viewBox="0 0 24 24"><path d="M9 2h6v2h3a2 2 0 0 1 2 2v3h2v6h-2v3a2 2 0 0 1-2 2h-3v2H9v-2H6a2 2 0 0 1-2-2v-3H2V9h2V6a2 2 0 0 1 2-2h3zm0 6v2H7v4h2v2h6v-2h2v-4h-2V8zm1 4h4v2h-4z"/></svg>
+                    <span class="nav-text">本地模型</span>
+                </button>
                 <button type="button" class="nav-item" data-target="view-convert" onclick="switchView(this)">
                     <svg viewBox="0 0 24 24"><path d="M7 7h9.2l-2.6-2.6L15 3l5 5-5 5-1.4-1.4L16.2 9H7zm10 10H7.8l2.6 2.6L9 21l-5-5 5-5 1.4 1.4L7.8 15H17z"/></svg>
                     <span class="nav-text">格式转换</span>
@@ -160,6 +164,20 @@
                         <div class="chat-bar">
                             <input id="ai-input" type="text" placeholder="输入问题，回车发送" onkeypress="handleKeyPress(event)">
                             <button type="button" class="primary" id="send-btn" onclick="sendToAI()">发送</button>
+                        </div>
+                    </div>
+                </section>
+
+                <section id="view-local-ai" class="view-section">
+                    <div class="panel chat">
+                        <div class="chat-head">
+                            <span class="quota-pill" id="local-ai-status">本地 Qwen2-7B · 运行在站长电脑上 · 无需登录</span>
+                            <button type="button" class="ghost small" onclick="clearLocalChat()">清空对话</button>
+                        </div>
+                        <div class="chat-log" id="local-chat-history"></div>
+                        <div class="chat-bar">
+                            <input id="local-ai-input" type="text" maxlength="500" placeholder="输入问题，回车发送" onkeypress="handleLocalKeyPress(event)">
+                            <button type="button" class="primary" id="local-send-btn" onclick="sendToLocalAI()">发送</button>
                         </div>
                     </div>
                 </section>
@@ -806,8 +824,8 @@
             </div>
         </div>
     </div>
-    <script src="i18n.js?v=1.1.8"></script>
-    <script src="script.js?v=1.1.6"></script>
+    <script src="i18n.js?v=1.1.9"></script>
+    <script src="script.js?v=1.1.9"></script>
     <script src="convert.js?v=1.1.6"></script>
     <script src="frame.js?v=1.1.6"></script>
     <script src="docconvert.js?v=1.1.6"></script>
